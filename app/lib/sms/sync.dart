@@ -34,7 +34,10 @@ class SmsSync {
     return null;
   }
 
-  static Future<int> run({int? sinceMs}) async {
+  /// [forceBalance]: set each account's balance from its newest bank SMS
+  /// (by arrival time) even if the stored balance looks newer. Used by the
+  /// home screen pull-to-refresh.
+  static Future<int> run({int? sinceMs, bool forceBalance = false}) async {
     if (!await Native.hasSms()) return 0;
     final prefs = await SharedPreferences.getInstance();
     final last = prefs.getInt('smsLastSync');
@@ -53,8 +56,8 @@ class SmsSync {
 
     for (final sms in msgs) {
       if (sms.date > maxDate) maxDate = sms.date;
-      final p = SmsParser.parse(
-          sms.address, sms.body, DateTime.fromMillisecondsSinceEpoch(sms.date));
+      final received = DateTime.fromMillisecondsSinceEpoch(sms.date);
+      final p = SmsParser.parse(sms.address, sms.body, received);
       if (p == null) continue;
       final key = p.ref != null ? 'ref:${p.ref}' : 'sms:${sms.id}';
 
@@ -68,7 +71,7 @@ class SmsSync {
           last4: p.last4,
           colorIndex: accounts.length % 4,
           balance: p.balance ?? 0,
-          balanceUpdatedAt: p.balance == null ? null : p.when,
+          balanceUpdatedAt: p.balance == null ? null : received,
         ));
         accounts = await db.accounts();
         acc = _byId(accounts, id);
@@ -77,8 +80,10 @@ class SmsSync {
         final accId = acc.id!;
         if (p.balance != null) {
           final prev = latest[accId];
-          if (prev == null || !p.when.isBefore(prev.$1)) {
-            latest[accId] = (p.when, p.balance!);
+          // Order by when the phone received the SMS: the time written in
+          // the message text can be in any format and is easy to misread.
+          if (prev == null || !received.isBefore(prev.$1)) {
+            latest[accId] = (received, p.balance!);
           }
         }
       }
@@ -91,7 +96,7 @@ class SmsSync {
       }
       final accId = acc.id!;
       final fresh = acc.balanceUpdatedAt == null ||
-          p.when.isAfter(acc.balanceUpdatedAt!);
+          received.isAfter(acc.balanceUpdatedAt!);
 
       if (p.isAtm) {
         var cash = _firstCash(accounts);
@@ -122,6 +127,7 @@ class SmsSync {
         if (party != null) {
           final l = party.toLowerCase();
           for (final r in rules) {
+            if (SmsParser.isGenericParty(r.$1)) continue;
             if (l == r.$1 || l.contains(r.$1)) {
               cat = r.$2;
               break;
@@ -151,7 +157,7 @@ class SmsSync {
       final acc = _byId(accounts, e.key);
       if (acc == null) continue;
       final upd = acc.balanceUpdatedAt;
-      if (upd == null || !e.value.$1.isBefore(upd)) {
+      if (forceBalance || upd == null || !e.value.$1.isBefore(upd)) {
         await db.setAccountBalance(e.key, e.value.$2, e.value.$1);
       }
     }

@@ -5,6 +5,7 @@ import '../data/db.dart';
 import '../data/repo.dart';
 import '../data/stats.dart';
 import '../native.dart';
+import '../sms/parser.dart';
 import '../state/txn_state.dart';
 import '../theme.dart';
 
@@ -30,7 +31,7 @@ Future<void> applyPendingCategories() async {
     final t = Txn.fromMap(rows.first);
     await db.markReviewed(t.id!, e.value);
     final k = t.counterparty?.trim().toLowerCase();
-    if (k != null && k.isNotEmpty) {
+    if (k != null && k.isNotEmpty && !SmsParser.isGenericParty(k)) {
       await db.addRule(k, e.value);
       await db.applyRuleToPending(k, e.value);
     }

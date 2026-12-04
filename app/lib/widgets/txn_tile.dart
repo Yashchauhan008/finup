@@ -3,12 +3,15 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../data/db.dart';
+import '../sms/parser.dart';
 import '../state/app_state.dart';
 import '../state/txn_state.dart';
 import '../theme.dart';
 
 String prettyParty(String? s) {
   if (s == null || s.trim().isEmpty) return '';
+  // Older SMS imports saved the payment method ("UPI") as the name.
+  if (SmsParser.isGenericParty(s)) return '';
   var v = s.trim();
   if (v.contains('@')) v = v.split('@').first;
   return v.length > 28 ? '${v.substring(0, 28)}…' : v;

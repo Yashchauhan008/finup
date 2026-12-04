@@ -49,12 +49,22 @@ class SmsParser {
       r'(?:avl\.?\s*bal(?:ance)?|available\s+bal(?:ance)?|\bbal(?:ance)?)\s*(?:is)?[\s:.-]*(?:rs\.?|inr|₹)?\s*(-?[0-9][0-9,]*(?:\.[0-9]{1,2})?)',
       caseSensitive: false);
   static final RegExp _date = RegExp(
-      r'(\d{4})[:\-/](\d{2})[:\-/](\d{2})[\sT]+(\d{2}):(\d{2})(?::(\d{2}))?');
+      r'(\d{4})[:\-/](\d{2})[:\-/](\d{2})[\sT]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([ap])\.?\s*m\b\.?)?',
+      caseSensitive: false);
   static final RegExp _merchant = RegExp(
       r'\b(?:at|to|towards|from|by)\s+([A-Za-z][A-Za-z0-9&\s.\-]{2,30}?)(?=\s+on\b|\.|,|\s+ref|\s+avl|$)',
       caseSensitive: false);
   static final RegExp _badParty =
       RegExp(r'a/c|your|account', caseSensitive: false);
+
+  /// Payment-method words that some banks put where a name would go
+  /// ("credited ... by UPI Ref No ..."). They are not a sender or merchant.
+  static final RegExp _genericParty = RegExp(
+      r'^(?:upi|imps|neft|rtgs|nach|ecs|ach|net\s*banking|netbanking|mobile\s*banking|card|debit\s*card|credit\s*card|bank|transfer|cash|cheque|chq|mandate|autopay)$',
+      caseSensitive: false);
+
+  static bool isGenericParty(String? s) =>
+      s != null && _genericParty.hasMatch(s.trim());
 
   static String? _bankName(String up) {
     if (up.contains('BOB')) return 'Bank of Baroda';
@@ -107,7 +117,10 @@ class SmsParser {
     String? party = vpa;
     if (party == null) {
       final cand = _merchant.firstMatch(text)?.group(1)?.trim();
-      if (cand != null && cand.isNotEmpty && !_badParty.hasMatch(cand)) {
+      if (cand != null &&
+          cand.isNotEmpty &&
+          !_badParty.hasMatch(cand) &&
+          !isGenericParty(cand)) {
         party = cand;
       }
     }
@@ -123,8 +136,14 @@ class SmsParser {
       final y = int.parse(dm.group(1)!);
       final mo = int.parse(dm.group(2)!);
       final d = int.parse(dm.group(3)!);
-      if (y > 2000 && y < 2100 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
-        when = DateTime(y, mo, d, int.parse(dm.group(4)!),
+      var h = int.parse(dm.group(4)!);
+      // BOB and others send 12-hour times ("01:44:10 PM"); without this a
+      // PM message is dated 12h too early and its balance looks stale.
+      final ampm = dm.group(7)?.toLowerCase();
+      if (ampm == 'p' && h < 12) h += 12;
+      if (ampm == 'a' && h == 12) h = 0;
+      if (y > 2000 && y < 2100 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && h < 24) {
+        when = DateTime(y, mo, d, h,
             int.parse(dm.group(5)!), int.parse(dm.group(6) ?? '0'));
       }
     }
