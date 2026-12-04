@@ -25,7 +25,7 @@ class _SetupScreenState extends State<SetupScreen> {
   final _name = TextEditingController();
   final _cash = TextEditingController();
   final _bankName = TextEditingController(text: 'Bank of Baroda');
-  final _bankLast4 = TextEditingController(text: '2261');
+  final _bankLast4 = TextEditingController();
   final _bankBal = TextEditingController();
 
   @override
@@ -39,9 +39,14 @@ class _SetupScreenState extends State<SetupScreen> {
   bool get _canContinue {
     if (_saving) return false;
     if (_step == 1) return _name.text.trim().isNotEmpty;
-    if (_step == 2) return !_addBank || _bankName.text.trim().isNotEmpty;
+    if (_step == 2) {
+      return !_addBank ||
+          (_bankName.text.trim().isNotEmpty && _last4Valid);
+    }
     return true;
   }
+
+  bool get _last4Valid => RegExp(r'^\d{4}$').hasMatch(_bankLast4.text.trim());
 
   double _num(String s) => double.tryParse(s.replaceAll(',', '').trim()) ?? 0;
 
@@ -392,10 +397,15 @@ class _SetupScreenState extends State<SetupScreen> {
                           FilteringTextInputFormatter.digitsOnly
                         ],
                         decoration: InputDecoration(
-                          labelText: 'Last 4 digits',
+                          labelText: 'Last 4 digits *',
+                          hintText: 'e.g. 1234',
                           counterText: '',
                           fillColor: fin.bg,
+                          errorText: _bankLast4.text.isNotEmpty && !_last4Valid
+                              ? 'Enter all 4 digits'
+                              : null,
                         ),
+                        onChanged: (_) => setState(() {}),
                       ),
                     ),
                     const SizedBox(width: 12),

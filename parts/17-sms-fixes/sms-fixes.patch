@@ -1,0 +1,308 @@
+diff --git a/lib/notify/notify_sync.dart b/lib/notify/notify_sync.dart
+index 714413d..b3e124e 100644
+--- a/lib/notify/notify_sync.dart
++++ b/lib/notify/notify_sync.dart
+@@ -5,6 +5,7 @@ import '../data/db.dart';
+ import '../data/repo.dart';
+ import '../data/stats.dart';
+ import '../native.dart';
++import '../sms/parser.dart';
+ import '../state/txn_state.dart';
+ import '../theme.dart';
+ 
+@@ -30,7 +31,7 @@ Future<void> applyPendingCategories() async {
+     final t = Txn.fromMap(rows.first);
+     await db.markReviewed(t.id!, e.value);
+     final k = t.counterparty?.trim().toLowerCase();
+-    if (k != null && k.isNotEmpty) {
++    if (k != null && k.isNotEmpty && !SmsParser.isGenericParty(k)) {
+       await db.addRule(k, e.value);
+       await db.applyRuleToPending(k, e.value);
+     }
+diff --git a/lib/screens/account_editor.dart b/lib/screens/account_editor.dart
+index b0dc217..fb74258 100644
+--- a/lib/screens/account_editor.dart
++++ b/lib/screens/account_editor.dart
+@@ -59,7 +59,10 @@ class _AccountEditorState extends State<AccountEditor> {
+         last4: _needsDigits ? _last4.text.trim() : null,
+         balance: _bal,
+         colorIndex: _color,
+-        balanceUpdatedAt: DateTime.now(),
++        balanceUpdatedAt: widget.account != null &&
++                widget.account!.balance == _bal
++            ? widget.account!.balanceUpdatedAt
++            : DateTime.now(),
+       );
+ 
+   Future<void> _save() async {
+@@ -154,7 +157,7 @@ class _AccountEditorState extends State<AccountEditor> {
+               maxLength: 4,
+               inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+               decoration:
+-                  const InputDecoration(hintText: '2261', counterText: ''),
++                  const InputDecoration(hintText: 'e.g. 1234', counterText: ''),
+               onChanged: (_) => setState(() {}),
+             ),
+           ],
+diff --git a/lib/screens/home_screen.dart b/lib/screens/home_screen.dart
+index 9ddaf00..554af70 100644
+--- a/lib/screens/home_screen.dart
++++ b/lib/screens/home_screen.dart
+@@ -163,7 +163,7 @@ class _HomeScreenState extends State<HomeScreen> {
+           final since = DateTime.now()
+               .subtract(const Duration(days: 14))
+               .millisecondsSinceEpoch;
+-          await txns.sync(accounts, sinceMs: since);
++          await txns.sync(accounts, sinceMs: since, forceBalance: true);
+         },
+         child: ListView(
+           padding: EdgeInsets.zero,
+diff --git a/lib/screens/setup_screen.dart b/lib/screens/setup_screen.dart
+index d3ff5b1..9d57003 100644
+--- a/lib/screens/setup_screen.dart
++++ b/lib/screens/setup_screen.dart
+@@ -25,7 +25,7 @@ class _SetupScreenState extends State<SetupScreen> {
+   final _name = TextEditingController();
+   final _cash = TextEditingController();
+   final _bankName = TextEditingController(text: 'Bank of Baroda');
+-  final _bankLast4 = TextEditingController(text: '2261');
++  final _bankLast4 = TextEditingController();
+   final _bankBal = TextEditingController();
+ 
+   @override
+@@ -39,10 +39,15 @@ class _SetupScreenState extends State<SetupScreen> {
+   bool get _canContinue {
+     if (_saving) return false;
+     if (_step == 1) return _name.text.trim().isNotEmpty;
+-    if (_step == 2) return !_addBank || _bankName.text.trim().isNotEmpty;
++    if (_step == 2) {
++      return !_addBank ||
++          (_bankName.text.trim().isNotEmpty && _last4Valid);
++    }
+     return true;
+   }
+ 
++  bool get _last4Valid => RegExp(r'^\d{4}$').hasMatch(_bankLast4.text.trim());
++
+   double _num(String s) => double.tryParse(s.replaceAll(',', '').trim()) ?? 0;
+ 
+   Future<void> _next() async {
+@@ -392,10 +397,15 @@ class _SetupScreenState extends State<SetupScreen> {
+                           FilteringTextInputFormatter.digitsOnly
+                         ],
+                         decoration: InputDecoration(
+-                          labelText: 'Last 4 digits',
++                          labelText: 'Last 4 digits *',
++                          hintText: 'e.g. 1234',
+                           counterText: '',
+                           fillColor: fin.bg,
++                          errorText: _bankLast4.text.isNotEmpty && !_last4Valid
++                              ? 'Enter all 4 digits'
++                              : null,
+                         ),
++                        onChanged: (_) => setState(() {}),
+                       ),
+                     ),
+                     const SizedBox(width: 12),
+diff --git a/lib/sms/parser.dart b/lib/sms/parser.dart
+index 39b1902..d46bf4f 100644
+--- a/lib/sms/parser.dart
++++ b/lib/sms/parser.dart
+@@ -49,13 +49,23 @@ class SmsParser {
+       r'(?:avl\.?\s*bal(?:ance)?|available\s+bal(?:ance)?|\bbal(?:ance)?)\s*(?:is)?[\s:.-]*(?:rs\.?|inr|₹)?\s*(-?[0-9][0-9,]*(?:\.[0-9]{1,2})?)',
+       caseSensitive: false);
+   static final RegExp _date = RegExp(
+-      r'(\d{4})[:\-/](\d{2})[:\-/](\d{2})[\sT]+(\d{2}):(\d{2})(?::(\d{2}))?');
++      r'(\d{4})[:\-/](\d{2})[:\-/](\d{2})[\sT]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([ap])\.?\s*m\b\.?)?',
++      caseSensitive: false);
+   static final RegExp _merchant = RegExp(
+       r'\b(?:at|to|towards|from|by)\s+([A-Za-z][A-Za-z0-9&\s.\-]{2,30}?)(?=\s+on\b|\.|,|\s+ref|\s+avl|$)',
+       caseSensitive: false);
+   static final RegExp _badParty =
+       RegExp(r'a/c|your|account', caseSensitive: false);
+ 
++  /// Payment-method words that some banks put where a name would go
++  /// ("credited ... by UPI Ref No ..."). They are not a sender or merchant.
++  static final RegExp _genericParty = RegExp(
++      r'^(?:upi|imps|neft|rtgs|nach|ecs|ach|net\s*banking|netbanking|mobile\s*banking|card|debit\s*card|credit\s*card|bank|transfer|cash|cheque|chq|mandate|autopay)$',
++      caseSensitive: false);
++
++  static bool isGenericParty(String? s) =>
++      s != null && _genericParty.hasMatch(s.trim());
++
+   static String? _bankName(String up) {
+     if (up.contains('BOB')) return 'Bank of Baroda';
+     if (up.contains('HDFC')) return 'HDFC Bank';
+@@ -107,7 +117,10 @@ class SmsParser {
+     String? party = vpa;
+     if (party == null) {
+       final cand = _merchant.firstMatch(text)?.group(1)?.trim();
+-      if (cand != null && cand.isNotEmpty && !_badParty.hasMatch(cand)) {
++      if (cand != null &&
++          cand.isNotEmpty &&
++          !_badParty.hasMatch(cand) &&
++          !isGenericParty(cand)) {
+         party = cand;
+       }
+     }
+@@ -123,8 +136,14 @@ class SmsParser {
+       final y = int.parse(dm.group(1)!);
+       final mo = int.parse(dm.group(2)!);
+       final d = int.parse(dm.group(3)!);
+-      if (y > 2000 && y < 2100 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+-        when = DateTime(y, mo, d, int.parse(dm.group(4)!),
++      var h = int.parse(dm.group(4)!);
++      // BOB and others send 12-hour times ("01:44:10 PM"); without this a
++      // PM message is dated 12h too early and its balance looks stale.
++      final ampm = dm.group(7)?.toLowerCase();
++      if (ampm == 'p' && h < 12) h += 12;
++      if (ampm == 'a' && h == 12) h = 0;
++      if (y > 2000 && y < 2100 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && h < 24) {
++        when = DateTime(y, mo, d, h,
+             int.parse(dm.group(5)!), int.parse(dm.group(6) ?? '0'));
+       }
+     }
+diff --git a/lib/sms/sync.dart b/lib/sms/sync.dart
+index 589ca84..f1eb1bd 100644
+--- a/lib/sms/sync.dart
++++ b/lib/sms/sync.dart
+@@ -34,7 +34,10 @@ class SmsSync {
+     return null;
+   }
+ 
+-  static Future<int> run({int? sinceMs}) async {
++  /// [forceBalance]: set each account's balance from its newest bank SMS
++  /// (by arrival time) even if the stored balance looks newer. Used by the
++  /// home screen pull-to-refresh.
++  static Future<int> run({int? sinceMs, bool forceBalance = false}) async {
+     if (!await Native.hasSms()) return 0;
+     final prefs = await SharedPreferences.getInstance();
+     final last = prefs.getInt('smsLastSync');
+@@ -53,8 +56,8 @@ class SmsSync {
+ 
+     for (final sms in msgs) {
+       if (sms.date > maxDate) maxDate = sms.date;
+-      final p = SmsParser.parse(
+-          sms.address, sms.body, DateTime.fromMillisecondsSinceEpoch(sms.date));
++      final received = DateTime.fromMillisecondsSinceEpoch(sms.date);
++      final p = SmsParser.parse(sms.address, sms.body, received);
+       if (p == null) continue;
+       final key = p.ref != null ? 'ref:${p.ref}' : 'sms:${sms.id}';
+ 
+@@ -68,7 +71,7 @@ class SmsSync {
+           last4: p.last4,
+           colorIndex: accounts.length % 4,
+           balance: p.balance ?? 0,
+-          balanceUpdatedAt: p.balance == null ? null : p.when,
++          balanceUpdatedAt: p.balance == null ? null : received,
+         ));
+         accounts = await db.accounts();
+         acc = _byId(accounts, id);
+@@ -77,8 +80,10 @@ class SmsSync {
+         final accId = acc.id!;
+         if (p.balance != null) {
+           final prev = latest[accId];
+-          if (prev == null || !p.when.isBefore(prev.$1)) {
+-            latest[accId] = (p.when, p.balance!);
++          // Order by when the phone received the SMS: the time written in
++          // the message text can be in any format and is easy to misread.
++          if (prev == null || !received.isBefore(prev.$1)) {
++            latest[accId] = (received, p.balance!);
+           }
+         }
+       }
+@@ -91,7 +96,7 @@ class SmsSync {
+       }
+       final accId = acc.id!;
+       final fresh = acc.balanceUpdatedAt == null ||
+-          p.when.isAfter(acc.balanceUpdatedAt!);
++          received.isAfter(acc.balanceUpdatedAt!);
+ 
+       if (p.isAtm) {
+         var cash = _firstCash(accounts);
+@@ -122,6 +127,7 @@ class SmsSync {
+         if (party != null) {
+           final l = party.toLowerCase();
+           for (final r in rules) {
++            if (SmsParser.isGenericParty(r.$1)) continue;
+             if (l == r.$1 || l.contains(r.$1)) {
+               cat = r.$2;
+               break;
+@@ -151,7 +157,7 @@ class SmsSync {
+       final acc = _byId(accounts, e.key);
+       if (acc == null) continue;
+       final upd = acc.balanceUpdatedAt;
+-      if (upd == null || !e.value.$1.isBefore(upd)) {
++      if (forceBalance || upd == null || !e.value.$1.isBefore(upd)) {
+         await db.setAccountBalance(e.key, e.value.$2, e.value.$1);
+       }
+     }
+diff --git a/lib/state/txn_state.dart b/lib/state/txn_state.dart
+index 668de66..25d5d66 100644
+--- a/lib/state/txn_state.dart
++++ b/lib/state/txn_state.dart
+@@ -7,6 +7,7 @@ import '../data/tags_repo.dart';
+ import '../notify/notify_sync.dart';
+ import '../data/repo.dart';
+ import '../native.dart';
++import '../sms/parser.dart';
+ import '../sms/sync.dart';
+ import 'app_state.dart';
+ 
+@@ -46,13 +47,14 @@ class TxnState extends ChangeNotifier {
+     notifyListeners();
+   }
+ 
+-  Future<int> sync(AccountsState accounts, {int? sinceMs}) async {
++  Future<int> sync(AccountsState accounts,
++      {int? sinceMs, bool forceBalance = false}) async {
+     if (syncing) return 0;
+     syncing = true;
+     notifyListeners();
+     var n = 0;
+     try {
+-      n = await SmsSync.run(sinceMs: sinceMs);
++      n = await SmsSync.run(sinceMs: sinceMs, forceBalance: forceBalance);
+       await AppDatabase.instance.autoLinkPeople();
+       await applyPendingCategories();
+       await AppDatabase.instance.autoTagTrips();
+@@ -85,7 +87,10 @@ class TxnState extends ChangeNotifier {
+   Future<void> categorize(Txn t, int categoryId, {bool remember = true}) async {
+     await _db.markReviewed(t.id!, categoryId);
+     final key = t.counterparty?.trim().toLowerCase();
+-    if (remember && key != null && key.isNotEmpty) {
++    if (remember &&
++        key != null &&
++        key.isNotEmpty &&
++        !SmsParser.isGenericParty(key)) {
+       await _db.addRule(key, categoryId);
+       await _db.applyRuleToPending(key, categoryId);
+     }
+@@ -94,6 +99,7 @@ class TxnState extends ChangeNotifier {
+   }
+ 
+   Future<void> rememberRule(String payee, int categoryId) async {
++    if (SmsParser.isGenericParty(payee)) return;
+     await _db.addRule(payee, categoryId);
+     await _db.applyRuleToPending(payee, categoryId);
+     await CloudSync.instance.markDirty();
+diff --git a/lib/widgets/txn_tile.dart b/lib/widgets/txn_tile.dart
+index 473d3b9..e686940 100644
+--- a/lib/widgets/txn_tile.dart
++++ b/lib/widgets/txn_tile.dart
+@@ -3,12 +3,15 @@ import 'package:intl/intl.dart';
+ import 'package:provider/provider.dart';
+ 
+ import '../data/db.dart';
++import '../sms/parser.dart';
+ import '../state/app_state.dart';
+ import '../state/txn_state.dart';
+ import '../theme.dart';
+ 
+ String prettyParty(String? s) {
+   if (s == null || s.trim().isEmpty) return '';
++  // Older SMS imports saved the payment method ("UPI") as the name.
++  if (SmsParser.isGenericParty(s)) return '';
+   var v = s.trim();
+   if (v.contains('@')) v = v.split('@').first;
+   return v.length > 28 ? '${v.substring(0, 28)}…' : v;

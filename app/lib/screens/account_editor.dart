@@ -59,7 +59,10 @@ class _AccountEditorState extends State<AccountEditor> {
         last4: _needsDigits ? _last4.text.trim() : null,
         balance: _bal,
         colorIndex: _color,
-        balanceUpdatedAt: DateTime.now(),
+        balanceUpdatedAt: widget.account != null &&
+                widget.account!.balance == _bal
+            ? widget.account!.balanceUpdatedAt
+            : DateTime.now(),
       );
 
   Future<void> _save() async {
@@ -154,7 +157,7 @@ class _AccountEditorState extends State<AccountEditor> {
               maxLength: 4,
               inputFormatters: [FilteringTextInputFormatter.digitsOnly],
               decoration:
-                  const InputDecoration(hintText: '2261', counterText: ''),
+                  const InputDecoration(hintText: 'e.g. 1234', counterText: ''),
               onChanged: (_) => setState(() {}),
             ),
           ],

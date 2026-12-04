@@ -163,7 +163,7 @@ class _HomeScreenState extends State<HomeScreen> {
           final since = DateTime.now()
               .subtract(const Duration(days: 14))
               .millisecondsSinceEpoch;
-          await txns.sync(accounts, sinceMs: since);
+          await txns.sync(accounts, sinceMs: since, forceBalance: true);
         },
         child: ListView(
           padding: EdgeInsets.zero,

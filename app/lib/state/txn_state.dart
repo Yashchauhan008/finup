@@ -7,6 +7,7 @@ import '../data/tags_repo.dart';
 import '../notify/notify_sync.dart';
 import '../data/repo.dart';
 import '../native.dart';
+import '../sms/parser.dart';
 import '../sms/sync.dart';
 import 'app_state.dart';
 
@@ -46,13 +47,14 @@ class TxnState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<int> sync(AccountsState accounts, {int? sinceMs}) async {
+  Future<int> sync(AccountsState accounts,
+      {int? sinceMs, bool forceBalance = false}) async {
     if (syncing) return 0;
     syncing = true;
     notifyListeners();
     var n = 0;
     try {
-      n = await SmsSync.run(sinceMs: sinceMs);
+      n = await SmsSync.run(sinceMs: sinceMs, forceBalance: forceBalance);
       await AppDatabase.instance.autoLinkPeople();
       await applyPendingCategories();
       await AppDatabase.instance.autoTagTrips();
@@ -85,7 +87,10 @@ class TxnState extends ChangeNotifier {
   Future<void> categorize(Txn t, int categoryId, {bool remember = true}) async {
     await _db.markReviewed(t.id!, categoryId);
     final key = t.counterparty?.trim().toLowerCase();
-    if (remember && key != null && key.isNotEmpty) {
+    if (remember &&
+        key != null &&
+        key.isNotEmpty &&
+        !SmsParser.isGenericParty(key)) {
       await _db.addRule(key, categoryId);
       await _db.applyRuleToPending(key, categoryId);
     }
@@ -94,6 +99,7 @@ class TxnState extends ChangeNotifier {
   }
 
   Future<void> rememberRule(String payee, int categoryId) async {
+    if (SmsParser.isGenericParty(payee)) return;
     await _db.addRule(payee, categoryId);
     await _db.applyRuleToPending(payee, categoryId);
     await CloudSync.instance.markDirty();
