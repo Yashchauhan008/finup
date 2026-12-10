@@ -13,6 +13,14 @@ extension Repo on AppDatabase {
     if (!names.contains('goal_id')) {
       await db.execute('ALTER TABLE transactions ADD COLUMN goal_id INTEGER');
     }
+    if (!names.contains('goal_applied')) {
+      // 1 = this invest txn's amount is counted in goals.saved.
+      await db.execute(
+          'ALTER TABLE transactions ADD COLUMN goal_applied INTEGER NOT NULL DEFAULT 1');
+      // Older SMS-imported invest rows (balance mode 0) never credited the goal.
+      await db.execute(
+          "UPDATE transactions SET goal_applied = 0 WHERE type = 'invest' AND affects_balance = 0");
+    }
     await db.execute(
         'CREATE TABLE IF NOT EXISTS deleted_refs(ref TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL)');
     await db.execute(
@@ -53,22 +61,28 @@ extension Repo on AppDatabase {
       'created_at': DateTime.now().millisecondsSinceEpoch,
     });
     await _apply(t, 1, balanceMode);
+    await _applyGoal(t, 1);
     return id;
   }
 
   Future<void> editTxn(Txn old, Txn neu) async {
     final mode = await _modeOf(old.id!);
     await _apply(old, -1, mode);
+    if (await _goalApplied(old.id!)) await _applyGoal(old, -1);
     var newMode = mode;
     if (mode == 2 && neu.type != TxnType.transfer) newMode = 0;
     await db.update('transactions', {...neu.toMap(), 'affects_balance': newMode},
         where: 'id = ?', whereArgs: [old.id]);
     await _apply(neu, 1, newMode);
+    await _applyGoal(neu, 1);
+    await db.update('transactions', {'goal_applied': 1},
+        where: 'id = ?', whereArgs: [old.id]);
   }
 
   Future<void> deleteTxn(Txn t) async {
     final mode = await _modeOf(t.id!);
     await _apply(t, -1, mode);
+    if (await _goalApplied(t.id!)) await _applyGoal(t, -1);
     await rememberDeletedRef(t.ref);
     await db.delete('ledger', where: 'txn_id = ?', whereArgs: [t.id]);
     await db.delete('transactions', where: 'id = ?', whereArgs: [t.id]);
@@ -102,13 +116,24 @@ extension Repo on AppDatabase {
         // amount > 0: account → goal; amount < 0: goal → account
         if (mode == 1) {
           await bump(t.accountId, -a);
-          if (t.goalId != null) {
-            await db.rawUpdate(
-                'UPDATE goals SET saved = MAX(0, saved + ?) WHERE id = ?',
-                [a, t.goalId]);
-          }
         }
     }
+  }
+
+  Future<bool> _goalApplied(int id) async {
+    final r = await db.query('transactions',
+        columns: ['goal_applied'], where: 'id = ?', whereArgs: [id]);
+    if (r.isEmpty) return false;
+    return ((r.first['goal_applied'] as int?) ?? 1) == 1;
+  }
+
+  /// Goal savings follow the invest txn regardless of balance mode
+  /// (SMS-imported rows use mode 0 but must still credit the goal).
+  Future<void> _applyGoal(Txn t, int sign) async {
+    if (t.type != TxnType.invest || t.goalId == null) return;
+    await db.rawUpdate(
+        'UPDATE goals SET saved = MAX(0, saved + ?) WHERE id = ?',
+        [t.amount * sign, t.goalId]);
   }
 
   /// Move money between an account and a savings goal. Not expense/income.
