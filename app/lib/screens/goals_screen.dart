@@ -5,6 +5,7 @@ import '../data/db.dart';
 import '../data/stats.dart';
 import '../data/repo.dart';
 import '../state/app_state.dart';
+import '../state/txn_state.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import 'add_txn_screen.dart';
@@ -18,6 +19,7 @@ class GoalsScreen extends StatefulWidget {
 
 class _GoalsScreenState extends State<GoalsScreen> {
   Future<List<Goal>>? _future;
+  int _version = -1;
 
   void _reload() => setState(() => _future = null);
 
@@ -192,7 +194,12 @@ class _GoalsScreenState extends State<GoalsScreen> {
   Widget build(BuildContext context) {
     final fin = context.fin;
     final hide = context.watch<SettingsState>().hideAmounts;
-    _future ??= AppDatabase.instance.goals();
+    // Reload whenever transactions change (e.g. an Invest txn added elsewhere).
+    final txnVersion = context.watch<TxnState>().version;
+    if (_future == null || _version != txnVersion) {
+      _version = txnVersion;
+      _future = AppDatabase.instance.goals();
+    }
     return Scaffold(
       appBar: AppBar(title: const Text('Savings goals')),
       floatingActionButton: FloatingActionButton.extended(
