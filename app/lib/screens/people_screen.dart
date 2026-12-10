@@ -399,7 +399,10 @@ class _PeopleScreenState extends State<PeopleScreen> {
                     borderRadius: BorderRadius.circular(22),
                     clipBehavior: Clip.antiAlias,
                     child: Column(children: [
-                      for (final s in list)
+                      for (final s in [
+                        ...list.where((s) => s.balance != 0),
+                        ...list.where((s) => s.balance == 0),
+                      ])
                         ListTile(
                           contentPadding:
                               const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
